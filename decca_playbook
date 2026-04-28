@@ -1,0 +1,307 @@
+# Mastering Playbook
+## Romantic-era choral + orchestra + soprano, Decca-style finish
+
+For recordings made in a large carpeted hall with professional mic setup. The
+goal is clarity, warmth, air, natural dynamics, and a hall sense that feels
+three-dimensional — not loudness for loudness's sake.
+
+---
+
+## 0. Listen first, then measure
+
+Before touching anything, do both:
+
+1. **Listen on monitors and on headphones.** Note balance issues (too-close
+   instruments, weak solo entries), tonal issues (boxy, dull, harsh, thin),
+   stereo issues (too narrow / too wide / off-center), noise, and dynamics
+   (whether quiet sections actually sit at a comfortable level).
+
+2. **Measure the source.** You want four numbers and a spectrum:
+   - Integrated loudness (LUFS)
+   - True peak (dBTP)
+   - Loudness range (LRA, in LU)
+   - Side/Mid energy ratio
+   - A 1/3-octave or band-energy view of the spectrum
+
+   In ffmpeg:
+   ```
+   ffmpeg -i input.wav -af ebur128=peak=true,volumedetect -f null -
+   ```
+
+   For Side/Mid ratio and spectral bands, a quick Python check using
+   `scipy.signal.welch` on the M and S channels, summing energy in named bands
+   (sub / low / low-mid / mid / upper-mid / presence / air / ultra). What you're
+   looking for:
+
+   - **Healthy classical source**: integrated -18 to -23 LUFS, LRA 8-15 LU,
+     true peak around -1 to -3 dBTP, Side/Mid 0.3-0.6, smooth roll-off above
+     8 kHz down to roughly -20 dB by 16 kHz.
+   - **Red flags**: Side/Mid above 0.7 (over-wide, often a sign of upmixing
+     or aggressive room mics), a hard spectral cliff at 5-8 kHz with
+     essentially nothing above (lossy or AI-rendered source), LRA below 6
+     (something already squashed it), DC offset.
+
+The measurements tell you what the chain has to fix and what it can leave
+alone. Don't apply a stage that isn't earning its keep.
+
+---
+
+## 1. The chain, in order
+
+The order matters because each stage assumes the previous one has happened.
+
+### 1.1 Subsonic high-pass at 30 Hz, 4th order
+
+Removes inaudible rumble (HVAC, traffic, mic stand vibration) that eats
+headroom but contributes nothing musical. For choral/orchestral material there
+is essentially nothing useful below 30 Hz unless there's a 32-foot organ stop
+involved — and even then, 25 Hz is plenty.
+
+Skip if the spectrum already shows nothing below 50 Hz. Keep if there's any
+subsonic energy at all.
+
+### 1.2 Stereo width correction (M/S)
+
+Decode to Mid/Side, examine the side channel.
+
+- **If Side/Mid is in 0.3-0.6**: leave it alone. This is a healthy concert-hall
+  image.
+- **If Side/Mid is above 0.65**: attenuate the side channel by 2-4 dB and
+  high-pass the side at 100-150 Hz. (Low-frequency side energy is rarely
+  musical — it's usually room rumble or phase artifacts, and removing it
+  tightens the low end without narrowing the apparent stereo image.)
+- **If Side/Mid is below 0.25**: the recording is too narrow / nearly mono.
+  Boosting the side channel can help but only to a point — beyond +3 dB you
+  start hearing artifacts. Tasteful M/S widening + a touch of stereo reverb is
+  more natural than aggressive M/S boost.
+
+Re-encode M/S back to L/R before continuing.
+
+### 1.3 Mastering EQ
+
+Five moves, all gentle (≤2 dB except the air shelf):
+
+1. **Low shelf at 80 Hz, -1 dB, gentle slope (S≈0.7)** — only if the lows feel
+   heavy or muddy. Often unnecessary on a good hall recording.
+2. **Bell at 250-300 Hz, -1.5 to -2 dB, Q≈1.0** — removes the "boxy" or
+   "tubby" character that close-mic'd low strings and male choir voices can
+   build up. The most reliably useful cut on choral recordings.
+3. **Bell at 600-800 Hz, -0.5 to -1 dB, Q≈1.4** — opens the midrange, removes
+   "honk." Optional. Skip if voices already sound open.
+4. **Bell at 3-4 kHz, +1 to +2 dB, Q≈0.9** — presence lift. Brings vocal
+   consonants and string bow articulation forward. Be careful with sopranos:
+   if there's already strong energy at 3 kHz, this can become harsh. Listen
+   on her loudest sustained notes before committing.
+5. **High shelf at 8 kHz, +2 to +4 dB, S≈0.6** — air and silk. The biggest
+   single contributor to the "Decca" character.
+
+If the source has a hard spectral cliff (essentially nothing above 8-10 kHz,
+common in lossy or AI-rendered material), the air shelf alone won't help much
+— it's amplifying empty bands and will lift noise. You need the next stage.
+
+### 1.4 Harmonic exciter (only if the high end is dead)
+
+The principle: you can't EQ-boost frequencies that aren't there, but you can
+*synthesize* them by harmonically distorting frequencies that are present.
+
+The recipe:
+1. Take a copy of the signal, band-pass it 2.5-7 kHz (this is where there's
+   real content even on rolled-off sources).
+2. Run that band through soft saturation. `tanh(x * drive) / drive` works
+   well, drive ≈ 4-8. The non-linearity creates 2nd, 3rd, 4th harmonics, which
+   land in the 5-30 kHz range.
+3. High-pass the saturated signal at 6-7 kHz so you keep only the *new* high
+   harmonics, not the saturated original band.
+4. Optionally taper with a high shelf at 12 kHz, -2 dB, so the very top is
+   silky rather than fizzy.
+5. Blend back into the main signal at -14 to -18 dB. Subtle. If you can hear
+   it as a separate effect, it's too much.
+
+This is what gives the master "air" and "bloom" when the source is dull. On a
+genuinely well-recorded source that already has natural air, **skip this step
+entirely** — it'll just add a slight haze.
+
+### 1.5 Pre-dynamics gain
+
+Add about +3 dB before the compressor. This is just to give the compressor
+something to work with — at concert-hall recording levels, peaks rarely cross
+the threshold of a sensibly-set compressor and you'd get no glue at all.
+
+### 1.6 Program compressor
+
+Glue, not crush:
+- Threshold: -20 dBFS
+- Ratio: 2:1
+- Attack: 30 ms (slow enough to let transients through)
+- Release: 400 ms (slow enough to not pump on syllables)
+- Knee: 6-8 dB (soft)
+- Detection: RMS
+
+You're aiming for **2-4 dB of gain reduction on the loudest peaks only**, and
+nothing on the quiet sections. If you're seeing more than 5 dB GR you're
+either over-compressing or your threshold is too low.
+
+ffmpeg:
+```
+acompressor=threshold=-20dB:ratio=2:attack=30:release=400:knee=8:makeup=1:detection=rms
+```
+
+### 1.7 True-peak limiter
+
+Lookahead limiter, ceiling -1.0 dBFS:
+```
+alimiter=level_in=1:level_out=1:limit=0.89:attack=5:release=80:asc=1
+```
+
+`limit=0.89` is roughly -1.0 dBFS. The combination of compressor catching
+sustained levels and limiter catching only true transient peaks means the
+limiter does very little work — which is what you want.
+
+### 1.8 Final loudness normalization (EBU R128, two-pass)
+
+Pass 1, measure:
+```
+ffmpeg -i in.wav -af "loudnorm=I=-14:TP=-1.0:LRA=10:print_format=json" -f null -
+```
+
+Take the JSON output (`input_i`, `input_tp`, `input_lra`, `input_thresh`,
+`target_offset`) and feed them back in pass 2 with `linear=true`:
+
+```
+loudnorm=I=-14:TP=-1.0:LRA=10:measured_I=...:measured_TP=...:measured_LRA=...:measured_thresh=...:offset=...:linear=true
+```
+
+**Important:** if the print summary says `Normalization Type: Dynamic`, it
+means linear gain would have overshot the true-peak ceiling, and ffmpeg fell
+back to dynamic mode — which **will undo any time-varying balance work you've
+done** (see section 3). If that happens and you have gain rides in place, do
+the gain rides *after* loudnorm rather than before.
+
+**Loudness targets for classical:**
+- Streaming-friendly, modern: **-14 LUFS** integrated
+- Reverent, audiophile classical: **-16 to -18 LUFS** integrated
+- Reference / archival: **-23 LUFS** (broadcast standard)
+
+LRA target 10 LU keeps the dynamic breathing intact. Don't go below 8 unless
+the material is genuinely fighting you.
+
+Output: 24-bit / 44.1 kHz PCM WAV (or 48 kHz if the source was 48k — don't
+sample-rate-convert without reason).
+
+---
+
+## 2. Balance fixes (gain automation)
+
+Close-mic'd instruments are the most common reason a soprano entrance feels
+weak. The fix is gain automation on the offending section.
+
+**Finding the entrance objectively:** soprano voice has a unique
+fingerprint that distinguishes it from instruments — strong energy in the
+2-4 kHz formant region with 4-7 Hz amplitude modulation from vibrato. Compute
+band-RMS in 2-4 kHz over 0.5-second windows; the entrance shows up as a
+sudden 10-15 dB jump in that band that isn't matched in the low-mids.
+
+**Designing the ride:**
+- Cut depth: -3 to -5 dB on the over-prominent section. -3.5 dB is a good
+  default — clearly audible balance shift, not so much that the section
+  sounds artificially dimmed.
+- Ramp window: 3-4 seconds, ending at or just before the entrance, using a
+  cosine smoothstep (`gain = cut * 0.5 * (1 + cos(pi * phase))`). Linear
+  ramps can be perceptible as a fader move; cosine ramps feel like the
+  conductor easing into the entrance.
+- Time the end of the ramp so it lands just before the solo enters. Lets
+  the listener feel the orchestra "lifting into" the entrance.
+
+**Where in the chain:** generally apply gain rides *before* the dynamics
+chain so the compressor and EQ see the corrected balance. **But** if your
+final loudnorm falls into dynamic mode, dynamic loudnorm will fight your
+ride and partially cancel it out. In that case, apply the ride as a final
+post-loudnorm step. Test with a level trace at multiple points to confirm
+the ride survives.
+
+---
+
+## 3. The dynamic loudnorm trap
+
+Worth its own section because it bit me.
+
+ffmpeg's `loudnorm` runs in *dynamic* mode by default and falls back to
+dynamic even when `linear=true` is set — specifically, it falls back if the
+linear gain required to hit the integrated target would push the true peak
+above the TP ceiling.
+
+In dynamic mode, loudnorm applies a *time-varying* gain curve that adds more
+gain to quiet sections and less to loud ones. This is fine for normalizing
+podcasts. It is **catastrophic for any time-varying mix work** — gain
+automation, fades, intentional dynamic contrast — because it acts as an
+inverse compressor that cancels what you did.
+
+To force linear mode through: ensure that
+`input_TP + (target_I - input_I) ≤ target_TP`. If not, either lower the
+target_I, raise target_TP, or limit harder before loudnorm so input_TP comes
+in lower.
+
+If you can't force linear mode and you have gain rides to preserve, apply
+them post-loudnorm.
+
+---
+
+## 4. Post-master verification
+
+Re-measure the final file and check:
+
+- Integrated within ±0.2 LU of target
+- True peak at or below -1.0 dBTP (no intersample overs)
+- LRA dropped no more than 3-4 LU from source (preserving classical breathing)
+- Side/Mid in the 0.4-0.6 zone
+- Spectrum is smoother across the upper bands than the source
+- Listen to the start, the soloist's first entry, the loudest tutti, and the
+  ending — these are the points where mistakes are loudest
+
+If anything looks wrong, go back and adjust the offending stage. Don't pile
+on more processing to compensate.
+
+---
+
+## 5. What not to do
+
+- **Don't multiband-compress** unless you're solving a specific problem
+  (e.g., rumbling low end on loud sections only). On a well-recorded source
+  it just deadens the music.
+- **Don't add reverb** to a hall recording unless you specifically want a
+  different hall. A carpeted hall recording already has a beautifully tuned
+  reverb baked in.
+- **Don't push past -13 LUFS** on classical material. The dynamics will
+  start dying and the climaxes will feel small instead of huge.
+- **Don't use de-essers reflexively** on sopranos. Real soprano sibilance is
+  part of the timbre. Only de-ess if specific consonants are poking
+  uncomfortably through on monitoring at reasonable volume.
+- **Don't trust a single playback system.** Check on monitors, headphones,
+  and at least one consumer-grade speaker (laptop or phone). Decca-quality
+  means it sounds good *everywhere*.
+
+---
+
+## Quick-reference parameter sheet
+
+| Stage              | Params                                          |
+|--------------------|--------------------------------------------------|
+| HPF                | 30 Hz, 4th order Butterworth                     |
+| M/S side cut       | -2 to -4 dB if Side/Mid > 0.65                   |
+| M/S side HPF       | 100-150 Hz                                       |
+| EQ low shelf       | 80 Hz, -1 dB, S=0.7 (optional)                   |
+| EQ mud cut         | 280 Hz, -1.5 to -2 dB, Q=1.0                     |
+| EQ honk relief     | 600-800 Hz, -0.5 to -1 dB, Q=1.4 (optional)     |
+| EQ presence        | 3.5 kHz, +1 to +2 dB, Q=0.9                      |
+| EQ air             | 8 kHz high shelf, +2 to +4 dB, S=0.6             |
+| Exciter band       | BPF 2.5-7 kHz                                    |
+| Exciter drive      | tanh, drive 4-8                                  |
+| Exciter HPF        | 6.5 kHz, 4th order                               |
+| Exciter blend      | -14 to -18 dB                                    |
+| Pre-dynamics gain  | +3 dB                                            |
+| Compressor         | -20 dB / 2:1 / 30 ms / 400 ms / 8 dB knee / RMS  |
+| Limiter            | -1.0 dBFS, 5 ms attack, 80 ms release            |
+| Loudness target    | -14 LUFS (streaming) or -16 to -18 (audiophile)  |
+| TP ceiling         | -1.0 dBTP                                        |
+| LRA target         | 10 LU                                            |
+| Output format      | 24-bit PCM WAV at source sample rate             |
